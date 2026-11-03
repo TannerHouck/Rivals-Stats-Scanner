@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.2.5
+// @version      2.2.6
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -36,6 +36,7 @@
     const FAILS_KEY = 'rivalsCollect.consecutiveFails';
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.2.6';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
@@ -182,7 +183,7 @@
             if ((p.grabbedAt ? new Date(p.grabbedAt).getTime() : 0) < today) { delete d.pages[id]; cleared++; }
         }
         if (d.downloadedAt && new Date(d.downloadedAt).getTime() < today) d.downloadedAt = null;
-        if (cleared) { store(d); console.log(`[RC v2.2.4] Cleared ${cleared} stale page(s).`); }
+        if (cleared) { store(d); console.log(`[RC v${SCRIPT_VERSION}] Cleared ${cleared} stale page(s).`); }
         return cleared;
     }
 
@@ -268,7 +269,7 @@
         const check = urlMatchesSettings(settings);
         if (parsed.step && parsed.step.id === next.id && check.matches) panel('Auto-collect enabled. Capturing current page…');
         else navTo(next.url, next.id);
-        if (cleared) console.log(`[RC v2.2.4] Resumed with ${cleared} stale page(s) cleared.`);
+        if (cleared) console.log(`[RC v${SCRIPT_VERSION}] Resumed with ${cleared} stale page(s) cleared.`);
     }
 
     function grabOverview(ign, mode) {
@@ -553,7 +554,7 @@
         const segsHtml = steps.map(() => '<div class="rc-seg" data-state="pending"></div>').join('');
         p.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <b style="font-size:14px">Rivals collector <span style="color:#8a879c;font-size:11px;font-weight:400">· ${escapeHtml(settings.mode)}</span>${auto ? ' <span style="color:#a6ff00;font-size:11px">● AUTO</span>' : ''}</b>
+        <b style="font-size:14px">Rivals collector <span style="color:#8a879c;font-size:11px;font-weight:400">· ${escapeHtml(settings.mode)} · v${SCRIPT_VERSION}</span>${auto ? ' <span style="color:#a6ff00;font-size:11px">● AUTO</span>' : ''}</b>
         <span style="color:#8a879c;font-size:12px">${doneN}/${steps.length}${eta ? ' · ~' + eta : ''}</span>
       </div>
       <div id="rc-seg-bar" style="display:flex;gap:2px;margin-bottom:10px">${segsHtml}</div>
@@ -689,7 +690,7 @@
         await waitForStableUrl();
         if (my !== runId) return;
         const afterUrl = location.href;
-        if (beforeUrl !== afterUrl) console.log('[RC v2.2.4] URL stabilized:', { before: beforeUrl, after: afterUrl });
+        if (beforeUrl !== afterUrl) console.log(`[RC v${SCRIPT_VERSION}] URL stabilized:`, { before: beforeUrl, after: afterUrl });
         parsed = parseUrl();
         if (!parsed.step) {
             if (isAuto()) { const next = steps.find(s => !fresh(load(), s)); if (next) { navTo(next.url, next.id); return; } stopAuto(); }
@@ -723,7 +724,7 @@
                     const failCount = (prev?.failCount || 0) + 1;
                     d.pages[step.id] = { grabbedAt: new Date().toISOString(), failCount, empty: true, reason: 'url rewrote during grab' };
                     store(d);
-                    console.log(`[RC v2.2.4] URL rewrote to season="${currentSeason}" during grab (expected "${settings.season}"). Marked for retry (${failCount}/${MAX_RETRIES}).`);
+                    console.log(`[RC v${SCRIPT_VERSION}] URL rewrote to season="${currentSeason}" during grab (expected "${settings.season}"). Marked for retry (${failCount}/${MAX_RETRIES}).`);
                     stopAuto();
                     return panel(`URL rewrote to season "${currentSeason}" during grab. Marked for retry (attempt ${failCount}/${MAX_RETRIES}). Click Start again.`, 'err');
                 }
