@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.2.6
+// @version      2.3.0
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -35,11 +35,13 @@
     const CYCLE_KEY = 'rivalsCollect.cycleTimes';
     const FAILS_KEY = 'rivalsCollect.consecutiveFails';
     const PENDING_KEY = 'rivalsCollect.pendingNav';
+    const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.2.6';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.3.0';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
+    const LOW_GAMES = 1000;
     const PAGE_ALIASES = {
         overview: ['overview', 'heroes', 'summary', 'profile', 'stats'],
         encounters: ['encounters', 'played-with', 'teammates', 'friends'],
@@ -91,6 +93,12 @@
     let currentStatus = { text: '', kind: 'wait' };
 
     function stopAuto() {
+        const m = GM_getValue(FORCE_KEY, null);
+        if (m && m.prev) {
+            const d = load(); const cur = d.pages[m.id];
+            if (!cur || cur.empty) { d.pages[m.id] = m.prev; store(d); }
+        }
+        GM_deleteValue(FORCE_KEY);
         setAuto(false);
         progressState.activeIdx = -1; progressState.stage = 'idle'; progressState.fill = 0;
         currentStatus = { text: '', kind: 'wait' };
@@ -109,12 +117,17 @@
         const d = load(); const auto = isAuto();
         steps.forEach((s, i) => {
             const seg = bar.children[i]; if (!seg) return;
-            if (fresh(d, s)) { seg.dataset.state = 'done'; seg.style.setProperty('--fill', '100%'); }
-            else if (auto && i === progressState.activeIdx) {
-                if (progressState.stage === 'waiting') { seg.dataset.state = 'waiting'; seg.style.setProperty('--fill', '0%'); }
-                else if (progressState.stage === 'antiDetect') { seg.dataset.state = 'antiDetect'; seg.style.setProperty('--fill', `${progressState.fill * 100}%`); }
-                else { seg.dataset.state = 'pending'; seg.style.setProperty('--fill', '0%'); }
-            } else { seg.dataset.state = 'pending'; seg.style.setProperty('--fill', '0%'); }
+            const h = pageHealth(s, d);
+            const active = auto && i === progressState.activeIdx;
+            if (active && progressState.stage === 'waiting') {
+                seg.dataset.state = 'waiting'; seg.style.setProperty('--fill', '0%');
+            } else if (active && progressState.stage === 'antiDetect') {
+                seg.dataset.state = 'antiDetect'; seg.style.setProperty('--fill', `${progressState.fill * 100}%`);
+            } else if (h.state === 'pending' || active) {
+                seg.dataset.state = 'pending'; seg.style.setProperty('--fill', '0%');
+            } else {
+                seg.dataset.state = h.state; seg.style.setProperty('--fill', '100%');
+            }
         });
     }
 
@@ -174,6 +187,43 @@
         const fc = p.failCount || 0;
         if (fc > 0 && fc < MAX_RETRIES) return false;
         return true;
+    }
+
+    // --- per-page health: drives both segment colour and tooltip ------------
+    function pageHealth(step, d = load()) {
+        const p = d.pages[step.id];
+        if (!p) return { state: 'pending' };
+        if (p.empty) return { state: 'failed', reason: p.reason, failCount: p.failCount || 0 };
+        if (!fresh(d, step)) return { state: 'stale' };
+        if (step.page === 'overview') {
+            const games = Number(p.overview?.matchesPlayed);
+            if (Number.isFinite(games) && games < LOW_GAMES) return { state: 'low', games };
+        }
+        return { state: 'done' };
+    }
+    function forceMeta() { return GM_getValue(FORCE_KEY, null); }
+    function forcedStep() {
+        const m = forceMeta();
+        if (!m || !m.id) return null;
+        if (!m.at || Date.now() - m.at > 10 * 60 * 1000) { GM_deleteValue(FORCE_KEY); return null; }
+        return steps.find(s => s.id === m.id) || null;
+    }
+    function nextStep(d = load()) {
+        const m = forceMeta();
+        const f = forcedStep();
+        if (f) {
+            if (!fresh(d, f)) {
+                if ((m.tries || 0) >= 5) { GM_deleteValue(FORCE_KEY); return steps.find(s => !fresh(d, s)) || null; }
+                GM_setValue(FORCE_KEY, { ...m, tries: (m.tries || 0) + 1 });
+                return f;
+            }
+            GM_deleteValue(FORCE_KEY);
+        }
+        return steps.find(s => !fresh(d, s)) || null;
+    }
+    function isForced(step) {
+        const f = GM_getValue(FORCE_KEY, null);
+        return !!(f && f.id === step.id);
     }
     const hasAnyData = () => Object.keys(load().pages).length > 0;
     function clearStaleData() {
@@ -261,7 +311,7 @@
         if (guard.blocked) return panel(`URL is filtered to season "${guard.urlSeason}" but settings expect "${guard.settingsSeason}". Strip the ?season from the URL or update Settings to match.`, 'err');
         const cleared = clearStaleData();
         const d = load();
-        const next = steps.find(s => !fresh(d, s));
+        const next = nextStep(d);
         if (!next) { stopAuto(); return panel('All pages are already fresh. Download or Reset first.', 'err'); }
         setAuto(true);
         const settings = getSettings();
@@ -323,7 +373,7 @@
         if (document.getElementById('rc-styles')) return;
         const s = document.createElement('style'); s.id = 'rc-styles';
         s.textContent = `
-      .rc-seg{flex:1;height:10px;border-radius:2px;background:#2d2b39;position:relative;overflow:hidden}
+      .rc-seg{flex:1;height:10px;border-radius:2px;background:#2d2b39;position:relative;overflow:hidden;cursor:pointer}
       .rc-seg[data-state="waiting"]{background:linear-gradient(90deg,#2d2b39 0%,#1e4dff 50%,#2d2b39 100%);background-size:200% 100%;animation:rc-pulse 1.6s ease-in-out infinite}
       .rc-seg[data-state="antiDetect"]::before{content:'';position:absolute;left:0;top:0;bottom:0;width:var(--fill,0%);background:#a6ff00;transition:width 150ms linear}
       .rc-seg[data-state="done"]{background:#a6ff00}
@@ -338,6 +388,10 @@
       #rc-modal ul,#rc-modal ol{padding-left:20px;margin:6px 0}
       .rc-row-disabled input[type=text]{opacity:.55}
       .rc-link{color:#ff9d1c;text-decoration:underline;cursor:pointer}
+      .rc-seg[data-state="low"]{background:#ff6b6b;box-shadow:inset 0 0 0 1px rgba(255,255,255,.28)}
+      .rc-seg[data-state="failed"]{background:#7a2a2a}
+      .rc-seg[data-state="stale"]{background:#3f3b52}
+      .rc-seg:hover{outline:1px solid #eeecf4;outline-offset:1px}
     `;
         document.head.appendChild(s);
     }
@@ -531,6 +585,94 @@
                   `<button type="button" onclick="this.closest('#rc-modal').remove()" style="background:#2d2b39;color:#eeecf4;border:0;padding:7px 14px;border-radius:6px;cursor:pointer">OK</button>`);
     }
 
+    // --- segment tooltip -----------------------------------------------------
+    let tipEl = null;
+    function hideTip() { if (tipEl) tipEl.style.display = 'none'; }
+    function fmtClock(iso) {
+        const t = new Date(iso);
+        return isNaN(t.getTime()) ? '?' : t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+    function fmtAge(iso) {
+        const t = new Date(iso).getTime();
+        if (!Number.isFinite(t)) return '';
+        const mins = Math.round((Date.now() - t) / 60000);
+        if (mins < 1) return 'just now';
+        if (mins < 60) return `${mins}m ago`;
+        const h = Math.floor(mins / 60);
+        return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
+    }
+    function tipContent(step) {
+        const d = load(); const p = d.pages[step.id]; const h = pageHealth(step, d);
+        const row = (k, v) => `<div style="display:flex;justify-content:space-between;gap:14px"><span style="color:#8a879c">${k}</span><b style="font-weight:600">${v}</b></div>`;
+        const meta = {
+            done: ['#a6ff00', 'collected'], low: ['#ff6b6b', 'low count'],
+            failed: ['#ff6b6b', 'failed'], stale: ['#ffd166', 'not from today'],
+            pending: ['#56678f', 'not collected'],
+        }[h.state] || ['#8a879c', h.state];
+        let out = `<div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:6px">`
+            + `<b style="font-size:12px">${escapeHtml(step.who)} · ${escapeHtml(step.page)}</b>`
+            + `<span style="color:${meta[0]};font-size:10px;text-transform:uppercase;letter-spacing:.05em">${meta[1]}</span></div>`;
+        if (!p) {
+            out += '<div style="color:#8a879c">Not collected yet.</div>';
+        } else if (h.state === 'failed') {
+            out += row('Reason', escapeHtml(p.reason || 'unknown'));
+            out += row('Attempt', `${p.failCount || 0} of ${MAX_RETRIES}`);
+        } else if (step.page === 'overview') {
+            const games = Number(p.overview?.matchesPlayed);
+            out += row('Games', Number.isFinite(games) ? games.toLocaleString() : '—');
+            out += row('Heroes', String((p.heroes || []).length));
+            out += row('Match rows', String((p.matches || []).length));
+        } else {
+            out += row('Teammates', String((p.players || []).length));
+            if (p.window) out += row('Window', escapeHtml(p.window));
+        }
+        if (p && p.grabbedAt) out += row('Captured', `${fmtClock(p.grabbedAt)} <span style="color:#56678f;font-weight:400">${fmtAge(p.grabbedAt)}</span>`);
+        out += '<div style="margin-top:7px;padding-top:6px;border-top:1px solid #221f2e;color:#ff9d1c">Click to re-pull this page</div>';
+        return out;
+    }
+    function showTip(seg, step) {
+        if (!tipEl) {
+            tipEl = document.createElement('div');
+            tipEl.id = 'rc-tip';
+            tipEl.style.cssText = 'position:fixed;z-index:2147483647;display:none;max-width:260px;background:#0a0a14;color:#eeecf4;border:1px solid #2d2b39;border-radius:8px;padding:9px 11px;font:12px/1.45 system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.6);pointer-events:none';
+            document.body.appendChild(tipEl);
+        }
+        tipEl.innerHTML = tipContent(step);
+        tipEl.style.display = 'block';
+        const r = seg.getBoundingClientRect();
+        const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
+        let top = r.top - th - 8; if (top < 8) top = r.bottom + 8;
+        let left = r.left + r.width / 2 - tw / 2;
+        left = Math.max(8, Math.min(left, window.innerWidth - tw - 8));
+        tipEl.style.top = `${top}px`; tipEl.style.left = `${left}px`;
+    }
+    function forceRepull(step) {
+        if (!step) return;
+        const d = load();
+        const prev = d.pages[step.id] || null;
+        if (prev) { delete d.pages[step.id]; store(d); }
+        GM_setValue(FORCE_KEY, { id: step.id, at: Date.now(), prev });
+        setAuto(true);
+        progressState.activeIdx = steps.findIndex(s => s.id === step.id);
+        progressState.stage = 'waiting'; progressState.fill = 0;
+        panel(`Re-pulling ${escapeHtml(step.who)} · ${escapeHtml(step.page)}…`, 'wait');
+        if (location.href === step.url) { run(); return; }
+        navTo(step.url, step.id);
+    }
+    function wireTips(p) {
+        const bar = p.querySelector('#rc-seg-bar'); if (!bar) return;
+        bar.addEventListener('mouseover', e => {
+            const seg = e.target.closest('.rc-seg'); if (!seg) return;
+            const step = steps[[...bar.children].indexOf(seg)]; if (step) showTip(seg, step);
+        });
+        bar.addEventListener('mouseleave', hideTip);
+        bar.addEventListener('click', e => {
+            const seg = e.target.closest('.rc-seg'); if (!seg) return;
+            const step = steps[[...bar.children].indexOf(seg)]; if (!step) return;
+            hideTip(); forceRepull(step);
+        });
+    }
+
     function panel(msg, kind = 'ok', opts = {}) {
         injectStyles();
         const d = load();
@@ -540,6 +682,7 @@
         const startBlocked = !auto && guard.blocked;
         const errs = getCurrentErrors();
         const errCount = Object.keys(errs).length;
+        hideTip();
         document.getElementById('rc-panel')?.remove();
         const doneN = steps.filter(s => fresh(d, s)).length;
         const remaining = steps.length - doneN;
@@ -558,6 +701,7 @@
         <span style="color:#8a879c;font-size:12px">${doneN}/${steps.length}${eta ? ' · ~' + eta : ''}</span>
       </div>
       <div id="rc-seg-bar" style="display:flex;gap:2px;margin-bottom:10px">${segsHtml}</div>
+      <div style="color:#4f4c5f;font-size:10px;margin:-6px 0 8px">Hover a bar for details · click to re-pull</div>
       <div style="color:${col};margin-bottom:6px;min-height:1em">${msg}</div>
       <div id="rc-status-line" style="color:${statusCol};margin-bottom:10px;font-size:12px;display:${currentStatus.text ? 'block' : 'none'}">${currentStatus.text}</div>
       ${errCount ? `<div data-a="errs" style="cursor:pointer;background:rgba(255,107,107,.12);border:1px solid #8a2d2d;color:#ff6b6b;padding:6px 9px;border-radius:6px;margin-bottom:8px;font-size:12px">⚠ ${errCount} current issue${errCount===1?'':'s'} — click for details</div>` : ''}
@@ -576,10 +720,11 @@
         <button data-a="help" style="flex:1;background:#2d2b39;color:#eeecf4;border:0;padding:6px;border-radius:6px;cursor:pointer;font-size:12px">? Help</button>
       </div>`;
         document.body.appendChild(p);
+        wireTips(p);
         refreshBar();
         p.querySelector('[data-a=dl]').onclick = () => download(false);
         p.querySelector('[data-a=report]').onclick = () => openReport(false);
-        p.querySelector('[data-a=x]').onclick = () => p.remove();
+        p.querySelector('[data-a=x]').onclick = () => { hideTip(); p.remove(); };
         p.querySelector('[data-a=settings]').onclick = openSettings;
         p.querySelector('[data-a=help]').onclick = openHelp;
         p.querySelector('[data-a=errs]')?.addEventListener('click', openErrors);
@@ -683,7 +828,7 @@
             GM_deleteValue(PENDING_KEY);
         }
         if (!parsed.step) {
-            if (isAuto()) { const next = steps.find(s => !fresh(load(), s)); if (next) { navTo(next.url, next.id); return; } stopAuto(); }
+            if (isAuto()) { const next = nextStep(); if (next) { navTo(next.url, next.id); return; } stopAuto(); }
             return;
         }
         const beforeUrl = location.href;
@@ -693,7 +838,7 @@
         if (beforeUrl !== afterUrl) console.log(`[RC v${SCRIPT_VERSION}] URL stabilized:`, { before: beforeUrl, after: afterUrl });
         parsed = parseUrl();
         if (!parsed.step) {
-            if (isAuto()) { const next = steps.find(s => !fresh(load(), s)); if (next) { navTo(next.url, next.id); return; } stopAuto(); }
+            if (isAuto()) { const next = nextStep(); if (next) { navTo(next.url, next.id); return; } stopAuto(); }
             return;
         }
         const step = parsed.step;
@@ -751,6 +896,10 @@
             : (got.empty ? 'no data' : `${got.players.length} teammates`);
             const verb = got.empty ? 'Skipped' : 'Saved';
             const msg = `${verb} ${step.who} · ${step.page} (${summary})${note ? '. ' + note : ''}.`;
+            if (isForced(step)) {
+                stopAuto();
+                return panel(msg + (got.empty ? ' Kept the previous capture.' : ' Re-pull complete.'), got.empty ? 'err' : 'ok');
+            }
             if (steps.every(s => fresh(d, s))) {
                 download(true); stopAuto();
                 panel(msg + ' All done. Opening report…');
@@ -760,7 +909,7 @@
             progressState.stage = 'antiDetect'; progressState.fill = 0;
             panel(msg, got.empty ? 'wait' : 'ok');
             if (!isAuto()) return;
-            const next = steps.find(s => !fresh(d, s)); if (!next) return;
+            const next = nextStep(d); if (!next) return;
             const delayMs = pickHumanDelay();
             setStatus(`Anti-detection: ${(delayMs / 1000).toFixed(1)}s remaining…`, 'wait');
             const ok = await humanWait(delayMs, (fill, remainMs) => {
@@ -792,7 +941,7 @@
                     d2.pages[step.id] = { grabbedAt: new Date().toISOString(), empty: true, reason: 'timeout with no state', failCount };
                     store(d2);
                     panel('Page data didn\'t load. Will retry if more steps remain.', 'err');
-                    if (isAuto()) { const next = steps.find(s => !fresh(d2, s)); if (next) { navTo(next.url, next.id); return; } }
+                    if (isAuto()) { const next = nextStep(d2); if (next) { navTo(next.url, next.id); return; } }
                     stopAuto();
                     return;
                 }
