@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.4.0
+// @version      2.5.0
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -37,12 +37,17 @@
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.4.0';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.5.0';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
     const LOW_GAMES = 1000;
     const ANTI_SCALE_DEFAULT = 1.2;
+    const REUSE_MIN_DEFAULT = 20;
+    const FORCE_ALL_KEY = 'rivalsCollect.forceAll';
+    let REUSE_MS = REUSE_MIN_DEFAULT * 60000;
+    let FORCE_ALL_AT = 0;
+    let lastReuseSync = 0;
     const PAGE_ALIASES = {
         overview: ['overview', 'heroes', 'summary', 'profile', 'stats'],
         encounters: ['encounters', 'played-with', 'teammates', 'friends'],
@@ -73,9 +78,25 @@
         const players = migratePlayers(s);
         const order = players.filter(p => p.enabled).map(p => [p.name, p.ign]);
         const antiScale = Number(s.antiScale) > 0 ? Number(s.antiScale) : ANTI_SCALE_DEFAULT;
-        return { players, order, mode: s.mode || 'all', season: s.season || 'all', antiScale };
+        const reuseRaw = Number(s.reuseMin);
+        const reuseMin = Number.isFinite(reuseRaw) && reuseRaw >= 0 ? Math.min(240, reuseRaw) : REUSE_MIN_DEFAULT;
+        return { players, order, mode: s.mode || 'all', season: s.season || 'all', antiScale, reuseMin };
     }
-    const saveSettings = s => GM_setValue(SETTINGS_KEY, s);
+    function forceAllStart() {
+        const v = Number(GM_getValue(FORCE_ALL_KEY, 0));
+        if (!v) return 0;
+        if (Date.now() - v > 10 * 60 * 1000) { GM_deleteValue(FORCE_ALL_KEY); return 0; }
+        return v;
+    }
+    function syncReuseWindow(force) {
+        const now = Date.now();
+        if (!force && now - lastReuseSync < 1500) return;
+        lastReuseSync = now;
+        const m = Number(getSettings().reuseMin);
+        REUSE_MS = (Number.isFinite(m) ? Math.max(0, Math.min(240, m)) : REUSE_MIN_DEFAULT) * 60000;
+        FORCE_ALL_AT = forceAllStart();
+    }
+    const saveSettings = s => { GM_setValue(SETTINGS_KEY, s); syncReuseWindow(true); };
     const settingsHash = s => `${s.mode}|${s.season}|${s.players.filter(p => p.enabled).map(p => `${p.name}=${p.ign}`).sort().join(';')}`;
 
     function buildSteps() {
@@ -185,10 +206,13 @@
     const store = d => GM_setValue(KEY, d);
     function fresh(d, s) {
         const p = d.pages[s.id]; if (!p) return false;
-        if (new Date(p.grabbedAt).getTime() < startOfToday()) return false;
-        if (d.downloadedAt && new Date(p.grabbedAt).getTime() <= new Date(d.downloadedAt).getTime()) return false;
+        const t = new Date(p.grabbedAt).getTime();
+        if (!Number.isFinite(t) || t < startOfToday()) return false;
         const fc = p.failCount || 0;
         if (fc > 0 && fc < MAX_RETRIES) return false;
+        if (FORCE_ALL_AT) return t >= FORCE_ALL_AT;
+        if (REUSE_MS > 0 && Date.now() - t <= REUSE_MS) return true;
+        if (d.downloadedAt && t <= new Date(d.downloadedAt).getTime()) return false;
         return true;
     }
 
@@ -315,12 +339,18 @@
     }
 
     function startAuto() {
+        syncReuseWindow(true);
         const guard = getSeasonGuard();
         if (guard.blocked) return panel(`URL is filtered to season "${guard.urlSeason}" but settings expect "${guard.settingsSeason}". Strip the ?season from the URL or update Settings to match.`, 'err');
         const cleared = clearStaleData();
         const d = load();
         const next = nextStep(d);
-        if (!next) { stopAuto(); return panel('All pages are already fresh. Download or Reset first.', 'err'); }
+        if (!next) {
+            stopAuto();
+            return panel(REUSE_MS > 0
+                ? `All pages were captured in the last ${Math.round(REUSE_MS / 60000)} min — reusing them. Use the "Force full re-collect" menu command to pull again.`
+                : 'All pages are already fresh. Download or Reset first.', 'ok');
+        }
         setAuto(true);
         const settings = getSettings();
         const parsed = parseUrl();
@@ -443,6 +473,8 @@
       <p>Shows only errors that are <b>currently relevant</b> — pages that failed today and haven't been retried successfully since. Successful retries clear the error immediately. Pages that failed 3 times are marked "gave up"; use <b>Reset failed pages</b> in the error panel to force a retry.</p>
       <h4>Re-pulling one page</h4>
       <p>Hover any bar in the panel to see what was captured, then click it to re-pull just that page. <b>Red bars</b> are below 1,000 games — usually a short capture. A failed re-pull keeps the previous data.</p>
+      <h4>Reusing recent captures</h4>
+      <p>A page captured within the reuse window (default 20 min, set in Settings) is not re-pulled, even after a report has been generated. This matches tracker.gg's refresh cooldown, where a fresh pull would return the same numbers. Set it to 0 to always re-pull, or use the <b>Force full re-collect</b> menu command to ignore it once.</p>
       <h4>Season filter warnings</h4>
       <p>If the URL has a specific <code>?season=X</code> filter and Settings say <b>all</b>, the Start button is disabled. Use the "Strip ?season" link or update Settings.</p>
       <h4>If a player is not found</h4>
@@ -483,6 +515,11 @@
         <input id="rc-set-anti" type="range" min="0.5" max="3" step="0.1" value="${s.antiScale}" style="width:100%">
         <div style="font-size:11px;color:#8a879c;margin-top:3px">Pause between pages: <span id="rc-anti-range">2.4–4.8s</span></div>
       </label>
+      <label style="display:block;margin-top:12px">
+        <div style="font-size:12px;color:#8a879c;margin-bottom:3px">Reuse recent captures <span id="rc-reuse-val" style="color:#eeecf4">20 min</span></div>
+        <input id="rc-set-reuse" type="range" min="0" max="120" step="5" value="${s.reuseMin}" style="width:100%">
+        <div style="font-size:11px;color:#8a879c;margin-top:3px">Pages captured within this window are not re-pulled. 0 = always re-pull.</div>
+      </label>
       <h4>Squad members</h4>
       <div style="font-size:11px;color:#8a879c;margin-bottom:6px">Uncheck to skip. Default entries (🔒) can be edited but not removed.</div>
       <div id="rc-set-players">${playersHtml}</div>
@@ -504,6 +541,13 @@
             antiRange.textContent = `${(2 * k).toFixed(1)}–${(4 * k).toFixed(1)}s`;
         };
         antiEl.addEventListener('input', syncAnti); syncAnti();
+        const reuseEl = modal.querySelector('#rc-set-reuse');
+        const reuseVal = modal.querySelector('#rc-reuse-val');
+        const syncReuse = () => {
+            const m = Number(reuseEl.value) || 0;
+            reuseVal.textContent = m ? `${m} min` : 'off';
+        };
+        reuseEl.addEventListener('input', syncReuse); syncReuse();
         const playersEl = modal.querySelector('#rc-set-players');
         playersEl.addEventListener('change', e => {
             if (e.target.matches('[data-enabled]')) {
@@ -541,7 +585,11 @@
             if (!enabledIgns.length) { alert('Enable at least one squad member.'); return; }
             if (new Set(enabledIgns).size !== enabledIgns.length) { alert('Duplicate IGNs among enabled players.'); return; }
             const prev = getSettings();
-            const next = { players: newPlayers, mode: newMode, season: newSeason, antiScale: Number(modal.querySelector('#rc-set-anti').value) || ANTI_SCALE_DEFAULT };
+            const next = {
+                players: newPlayers, mode: newMode, season: newSeason,
+                antiScale: Number(modal.querySelector('#rc-set-anti').value) || ANTI_SCALE_DEFAULT,
+                reuseMin: Number(modal.querySelector('#rc-set-reuse').value) || 0,
+            };
             if (settingsHash(prev) !== settingsHash(next) && hasAnyData()) {
                 if (!confirm('Settings changed. This will clear the current collection. Continue?')) return;
                 GM_deleteValue(KEY); GM_deleteValue(CYCLE_KEY); GM_deleteValue(PENDING_KEY);
@@ -704,6 +752,7 @@
     }
 
     function panel(msg, kind = 'ok', opts = {}) {
+        syncReuseWindow();
         injectStyles();
         const d = load();
         const auto = isAuto();
@@ -739,7 +788,7 @@
       <div style="color:${col};margin-bottom:6px;min-height:1em">${msg}</div>
       <div id="rc-status-line" style="color:${statusCol};margin-bottom:10px;font-size:12px;display:${currentStatus.text ? 'block' : 'none'}">${currentStatus.text}</div>
       ${errCount ? `<div data-a="errs" style="cursor:pointer;background:rgba(255,107,107,.12);border:1px solid #8a2d2d;color:#ff6b6b;padding:6px 9px;border-radius:6px;margin-bottom:8px;font-size:12px">⚠ ${errCount} current issue${errCount===1?'':'s'} — click for details</div>` : ''}
-      ${next && !allCaptured ? `<a href="${next.url}" style="display:block;text-align:center;background:#1e4dff;color:#fff;text-decoration:none;padding:9px;border-radius:7px;font-weight:600;margin-bottom:8px">${!doneN && d.downloadedAt ? 'Start next refresh' : 'Next'}: ${escapeHtml(next.who)} · ${next.page} →</a>` : `<div style="color:#a6ff00;margin-bottom:8px">All ${steps.length} pages are fresh.${d.downloadedAt ? ' Report generated — Start collects a fresh set.' : ''}</div>`}
+      ${next && !allCaptured ? `<a href="${next.url}" style="display:block;text-align:center;background:#1e4dff;color:#fff;text-decoration:none;padding:9px;border-radius:7px;font-weight:600;margin-bottom:8px">${!doneN && d.downloadedAt ? 'Start next refresh' : 'Next'}: ${escapeHtml(next.who)} · ${next.page} →</a>` : `<div style="color:#a6ff00;margin-bottom:8px">All ${steps.length} pages are fresh.${d.downloadedAt ? ' Report generated.' : ''}${REUSE_MS > 0 ? ` Pages captured in the last ${Math.round(REUSE_MS / 60000)} min are reused.` : ''}</div>`}
       <div style="display:flex;gap:6px;margin-bottom:6px">
         <button data-a="auto" ${startBlocked ? 'disabled' : ''} style="flex:1.2;${btnStyle};border:0;padding:8px;border-radius:6px;cursor:pointer;font-weight:600">${btnLabel}</button>
         <button data-a="x" style="background:#2d2b39;color:#eeecf4;border:0;padding:8px 10px;border-radius:6px;cursor:pointer">✕</button>
@@ -849,6 +898,7 @@
 
     let runId = 0;
     async function run() {
+        syncReuseWindow();
         const my = ++runId;
         const settings = getSettings();
         let parsed = parseUrl();
@@ -937,6 +987,7 @@
                 return panel(msg + (got.empty ? ' Kept the previous capture.' : ' Re-pull complete — reopen 📊 View Report to regenerate.'), got.empty ? 'err' : 'ok');
             }
             if (steps.every(s => fresh(d, s))) {
+                GM_deleteValue(FORCE_ALL_KEY); FORCE_ALL_AT = 0;
                 download(true); stopAuto();
                 panel(msg + ' All done. Opening report…');
                 setTimeout(() => openReport(true), 600);
@@ -1010,6 +1061,13 @@
     setInterval(() => { if (location.href !== lastUrl) { lastUrl = location.href; run(); } }, 700);
 
     GM_registerMenuCommand('Start auto-collect', () => startAuto());
+    GM_registerMenuCommand('Force full re-collect (ignore reuse window)', () => {
+        const now = Date.now();
+        GM_setValue(FORCE_ALL_KEY, now);
+        FORCE_ALL_AT = now;
+        lastReuseSync = 0;
+        startAuto();
+    });
     GM_registerMenuCommand('Stop auto-collect', () => { stopAuto(); panel('Auto-collect stopped.'); });
     GM_registerMenuCommand('Show collector panel', () => panel('Ready.'));
     GM_registerMenuCommand('Settings', openSettings);
