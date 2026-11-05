@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.3.0
+// @version      2.4.0
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -37,11 +37,12 @@
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.3.0';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.4.0';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
     const LOW_GAMES = 1000;
+    const ANTI_SCALE_DEFAULT = 1.2;
     const PAGE_ALIASES = {
         overview: ['overview', 'heroes', 'summary', 'profile', 'stats'],
         encounters: ['encounters', 'played-with', 'teammates', 'friends'],
@@ -71,7 +72,8 @@
         const s = GM_getValue(SETTINGS_KEY, null) || {};
         const players = migratePlayers(s);
         const order = players.filter(p => p.enabled).map(p => [p.name, p.ign]);
-        return { players, order, mode: s.mode || 'all', season: s.season || 'all' };
+        const antiScale = Number(s.antiScale) > 0 ? Number(s.antiScale) : ANTI_SCALE_DEFAULT;
+        return { players, order, mode: s.mode || 'all', season: s.season || 'all', antiScale };
     }
     const saveSettings = s => GM_setValue(SETTINGS_KEY, s);
     const settingsHash = s => `${s.mode}|${s.season}|${s.players.filter(p => p.enabled).map(p => `${p.name}=${p.ign}`).sort().join(';')}`;
@@ -131,10 +133,11 @@
         });
     }
 
-    function pickHumanDelay() {
+    function pickHumanDelay(scale = ANTI_SCALE_DEFAULT) {
         let ms = 2000 + Math.random() * 2000;
         if (Math.random() < 0.15) ms += 1500 + Math.random() * 1500;
-        return Math.floor(ms);
+        const k = Number(scale) > 0 ? Number(scale) : ANTI_SCALE_DEFAULT;
+        return Math.floor(ms * k);
     }
     const EXPECTED_ANTI_MS = 3337;
     function scheduleHumanInteractions(totalMs) {
@@ -190,11 +193,15 @@
     }
 
     // --- per-page health: drives both segment colour and tooltip ------------
+    function capturedToday(p) {
+        const t = new Date(p?.grabbedAt).getTime();
+        return Number.isFinite(t) && t >= startOfToday();
+    }
     function pageHealth(step, d = load()) {
         const p = d.pages[step.id];
         if (!p) return { state: 'pending' };
         if (p.empty) return { state: 'failed', reason: p.reason, failCount: p.failCount || 0 };
-        if (!fresh(d, step)) return { state: 'stale' };
+        if (!capturedToday(p)) return { state: 'stale' };
         if (step.page === 'overview') {
             const games = Number(p.overview?.matchesPlayed);
             if (Number.isFinite(games) && games < LOW_GAMES) return { state: 'low', games };
@@ -273,11 +280,12 @@
     const setConsecFails = n => GM_setValue(FAILS_KEY, n);
     const getCycleTimes = () => GM_getValue(CYCLE_KEY, []);
     const pushCycleTime = t => { const arr = getCycleTimes(); arr.push(t); if (arr.length > 8) arr.shift(); GM_setValue(CYCLE_KEY, arr); };
-    function estimateRemainingMs(remaining) {
+    function estimateRemainingMs(remaining, scale = ANTI_SCALE_DEFAULT) {
         if (!remaining) return 0;
         const cycles = getCycleTimes();
         const avgLoad = cycles.length ? cycles.reduce((a, b) => a + b, 0) / cycles.length : 5000;
-        return remaining * (avgLoad + EXPECTED_ANTI_MS);
+        const k = Number(scale) > 0 ? Number(scale) : ANTI_SCALE_DEFAULT;
+        return remaining * (avgLoad + EXPECTED_ANTI_MS * k);
     }
     const fmtEta = ms => {
         if (ms <= 0) return '0s';
@@ -383,6 +391,7 @@
       #rc-modal input,#rc-modal select{background:#0a0a14;color:#eeecf4;border:1px solid #2d2b39;border-radius:5px;padding:6px 8px;font:inherit;font-size:13px}
       #rc-modal input:focus,#rc-modal select:focus{outline:2px solid #1e4dff;outline-offset:-1px}
       #rc-modal input[type=checkbox]{padding:0;width:16px;height:16px;cursor:pointer;accent-color:#1e4dff}
+      #rc-modal input[type=range]{padding:0;border:0;background:transparent;accent-color:#1e4dff}
       #rc-modal h4{margin:14px 0 6px;font-size:13px}
       #rc-modal p,#rc-modal li{color:#c5c3d2;font-size:13px;line-height:1.5}
       #rc-modal ul,#rc-modal ol{padding-left:20px;margin:6px 0}
@@ -432,6 +441,8 @@
       <p>Click Start again the <b>same day</b> to continue where it left off. Data from previous days is cleared automatically.</p>
       <h4>Error panel</h4>
       <p>Shows only errors that are <b>currently relevant</b> — pages that failed today and haven't been retried successfully since. Successful retries clear the error immediately. Pages that failed 3 times are marked "gave up"; use <b>Reset failed pages</b> in the error panel to force a retry.</p>
+      <h4>Re-pulling one page</h4>
+      <p>Hover any bar in the panel to see what was captured, then click it to re-pull just that page. <b>Red bars</b> are below 1,000 games — usually a short capture. A failed re-pull keeps the previous data.</p>
       <h4>Season filter warnings</h4>
       <p>If the URL has a specific <code>?season=X</code> filter and Settings say <b>all</b>, the Start button is disabled. Use the "Strip ?season" link or update Settings.</p>
       <h4>If a player is not found</h4>
@@ -467,6 +478,11 @@
         <input id="rc-set-season" type="text" value="${escapeHtml(s.season)}" placeholder="all" style="width:100%">
         <div style="font-size:11px;color:#8a879c;margin-top:3px">"all" for every season, or a specific number (e.g., 21)</div>
       </label>
+      <label style="display:block;margin-top:12px">
+        <div style="font-size:12px;color:#8a879c;margin-bottom:3px">Anti-detection delay <span id="rc-anti-val" style="color:#eeecf4">×1.2</span></div>
+        <input id="rc-set-anti" type="range" min="0.5" max="3" step="0.1" value="${s.antiScale}" style="width:100%">
+        <div style="font-size:11px;color:#8a879c;margin-top:3px">Pause between pages: <span id="rc-anti-range">2.4–4.8s</span></div>
+      </label>
       <h4>Squad members</h4>
       <div style="font-size:11px;color:#8a879c;margin-bottom:6px">Uncheck to skip. Default entries (🔒) can be edited but not removed.</div>
       <div id="rc-set-players">${playersHtml}</div>
@@ -479,6 +495,15 @@
        <button type="button" data-a="apply" style="background:#1e4dff;color:#fff;border:0;padding:7px 14px;border-radius:6px;cursor:pointer;font-weight:600">Apply</button>`);
 
         const modal = document.getElementById('rc-modal');
+        const antiEl = modal.querySelector('#rc-set-anti');
+        const antiVal = modal.querySelector('#rc-anti-val');
+        const antiRange = modal.querySelector('#rc-anti-range');
+        const syncAnti = () => {
+            const k = Number(antiEl.value) || ANTI_SCALE_DEFAULT;
+            antiVal.textContent = '×' + k.toFixed(1);
+            antiRange.textContent = `${(2 * k).toFixed(1)}–${(4 * k).toFixed(1)}s`;
+        };
+        antiEl.addEventListener('input', syncAnti); syncAnti();
         const playersEl = modal.querySelector('#rc-set-players');
         playersEl.addEventListener('change', e => {
             if (e.target.matches('[data-enabled]')) {
@@ -516,7 +541,7 @@
             if (!enabledIgns.length) { alert('Enable at least one squad member.'); return; }
             if (new Set(enabledIgns).size !== enabledIgns.length) { alert('Duplicate IGNs among enabled players.'); return; }
             const prev = getSettings();
-            const next = { players: newPlayers, mode: newMode, season: newSeason };
+            const next = { players: newPlayers, mode: newMode, season: newSeason, antiScale: Number(modal.querySelector('#rc-set-anti').value) || ANTI_SCALE_DEFAULT };
             if (settingsHash(prev) !== settingsHash(next) && hasAnyData()) {
                 if (!confirm('Settings changed. This will clear the current collection. Continue?')) return;
                 GM_deleteValue(KEY); GM_deleteValue(CYCLE_KEY); GM_deleteValue(PENDING_KEY);
@@ -626,7 +651,12 @@
             out += row('Teammates', String((p.players || []).length));
             if (p.window) out += row('Window', escapeHtml(p.window));
         }
-        if (p && p.grabbedAt) out += row('Captured', `${fmtClock(p.grabbedAt)} <span style="color:#56678f;font-weight:400">${fmtAge(p.grabbedAt)}</span>`);
+        if (p && p.grabbedAt) {
+            out += row('Captured', `${fmtClock(p.grabbedAt)} <span style="color:#56678f;font-weight:400">${fmtAge(p.grabbedAt)}</span>`);
+            if (d.downloadedAt && new Date(p.grabbedAt).getTime() <= new Date(d.downloadedAt).getTime()) {
+                out += row('Report', `generated ${fmtClock(d.downloadedAt)}`);
+            }
+        }
         out += '<div style="margin-top:7px;padding-top:6px;border-top:1px solid #221f2e;color:#ff9d1c">Click to re-pull this page</div>';
         return out;
     }
@@ -684,12 +714,15 @@
         const errCount = Object.keys(errs).length;
         hideTip();
         document.getElementById('rc-panel')?.remove();
-        const doneN = steps.filter(s => fresh(d, s)).length;
+        const health = steps.map(s => pageHealth(s, d));
+        const doneN = health.filter(h => h.state === 'done' || h.state === 'low').length;
+        const lowCount = health.filter(h => h.state === 'low').length;
+        const allCaptured = doneN === steps.length;
         const remaining = steps.length - doneN;
         const next = steps.find(s => !fresh(d, s));
         const col = { ok: '#a6ff00', err: '#ff6b6b', wait: '#ffd166' }[kind];
         const statusCol = { ok: '#a6ff00', err: '#ff6b6b', wait: '#ffd166' }[currentStatus.kind] || '#8a879c';
-        const eta = auto && remaining > 0 ? fmtEta(estimateRemainingMs(remaining)) : null;
+        const eta = auto && remaining > 0 ? fmtEta(estimateRemainingMs(remaining, settings.antiScale)) : null;
         const btnStyle = auto ? 'background:#8a2d2d;color:#fff' : startBlocked ? 'background:#2d2b39;color:#8a879c;cursor:not-allowed;opacity:.6' : 'background:#1e4dff;color:#fff';
         const btnLabel = auto ? '■ Stop' : startBlocked ? '⚠ Season mismatch' : '▶ Start auto-collect';
         const p = document.createElement('div'); p.id = 'rc-panel';
@@ -702,10 +735,11 @@
       </div>
       <div id="rc-seg-bar" style="display:flex;gap:2px;margin-bottom:10px">${segsHtml}</div>
       <div style="color:#4f4c5f;font-size:10px;margin:-6px 0 8px">Hover a bar for details · click to re-pull</div>
+      ${lowCount ? `<div style="color:#ff6b6b;font-size:11px;margin-bottom:8px;line-height:1.35">⚠ ${lowCount} page${lowCount === 1 ? '' : 's'} below ${LOW_GAMES.toLocaleString()} games — click the red bar to re-pull, then reopen the report.</div>` : ''}
       <div style="color:${col};margin-bottom:6px;min-height:1em">${msg}</div>
       <div id="rc-status-line" style="color:${statusCol};margin-bottom:10px;font-size:12px;display:${currentStatus.text ? 'block' : 'none'}">${currentStatus.text}</div>
       ${errCount ? `<div data-a="errs" style="cursor:pointer;background:rgba(255,107,107,.12);border:1px solid #8a2d2d;color:#ff6b6b;padding:6px 9px;border-radius:6px;margin-bottom:8px;font-size:12px">⚠ ${errCount} current issue${errCount===1?'':'s'} — click for details</div>` : ''}
-      ${next ? `<a href="${next.url}" style="display:block;text-align:center;background:#1e4dff;color:#fff;text-decoration:none;padding:9px;border-radius:7px;font-weight:600;margin-bottom:8px">${!doneN && d.downloadedAt ? 'Start next refresh' : 'Next'}: ${escapeHtml(next.who)} · ${next.page} →</a>` : `<div style="color:#a6ff00;margin-bottom:8px">All ${steps.length} pages are fresh.</div>`}
+      ${next && !allCaptured ? `<a href="${next.url}" style="display:block;text-align:center;background:#1e4dff;color:#fff;text-decoration:none;padding:9px;border-radius:7px;font-weight:600;margin-bottom:8px">${!doneN && d.downloadedAt ? 'Start next refresh' : 'Next'}: ${escapeHtml(next.who)} · ${next.page} →</a>` : `<div style="color:#a6ff00;margin-bottom:8px">All ${steps.length} pages are fresh.${d.downloadedAt ? ' Report generated — Start collects a fresh set.' : ''}</div>`}
       <div style="display:flex;gap:6px;margin-bottom:6px">
         <button data-a="auto" ${startBlocked ? 'disabled' : ''} style="flex:1.2;${btnStyle};border:0;padding:8px;border-radius:6px;cursor:pointer;font-weight:600">${btnLabel}</button>
         <button data-a="x" style="background:#2d2b39;color:#eeecf4;border:0;padding:8px 10px;border-radius:6px;cursor:pointer">✕</button>
@@ -898,7 +932,9 @@
             const msg = `${verb} ${step.who} · ${step.page} (${summary})${note ? '. ' + note : ''}.`;
             if (isForced(step)) {
                 stopAuto();
-                return panel(msg + (got.empty ? ' Kept the previous capture.' : ' Re-pull complete.'), got.empty ? 'err' : 'ok');
+                const d4 = load();
+                if (d4.downloadedAt) { d4.downloadedAt = null; store(d4); }
+                return panel(msg + (got.empty ? ' Kept the previous capture.' : ' Re-pull complete — reopen 📊 View Report to regenerate.'), got.empty ? 'err' : 'ok');
             }
             if (steps.every(s => fresh(d, s))) {
                 download(true); stopAuto();
@@ -910,7 +946,7 @@
             panel(msg, got.empty ? 'wait' : 'ok');
             if (!isAuto()) return;
             const next = nextStep(d); if (!next) return;
-            const delayMs = pickHumanDelay();
+            const delayMs = pickHumanDelay(settings.antiScale);
             setStatus(`Anti-detection: ${(delayMs / 1000).toFixed(1)}s remaining…`, 'wait');
             const ok = await humanWait(delayMs, (fill, remainMs) => {
                 progressState.fill = fill;
