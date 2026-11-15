@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.6.0
+// @version      2.7.0
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -37,7 +37,7 @@
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.6.0';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.7.0';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
@@ -1157,11 +1157,9 @@ td.lead{color:var(--bg);background:var(--gold)}
 [data-tip]:hover{box-shadow:0 0 5px 1px rgba(255,157,28,.38)}
 tr[data-tip]:hover{background:rgba(255,157,28,.07)}
 @media (prefers-reduced-motion:reduce){[data-tip]{transition:none}}
-.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:2px}
-.tile{background:#0b1530;border:1px solid var(--rule);padding:9px 12px 10px}
-.tile .k{font-family:var(--bc);font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
-.tile .v{font-family:var(--bc);font-size:36px;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums}
-.tile .s{color:var(--ink2);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ccard.champ{border-color:var(--gold);background:#1a1408;border-top-color:var(--gold)}
+.ccbig{font-family:var(--bc);font-size:26px;font-weight:700;line-height:1.1;color:var(--gold);margin-top:7px;font-variant-numeric:tabular-nums}
+.ccbig span{font:600 10px var(--bc);letter-spacing:.08em;text-transform:uppercase;margin-left:5px;vertical-align:2px}
 .race{display:flex;flex-direction:column;gap:5px}
 .rrow{display:grid;grid-template-columns:8px 92px 118px minmax(0,1fr) 96px;gap:10px;align-items:center;padding:3px 0}
 .rrow.lead{background:linear-gradient(90deg,rgba(255,157,28,.10),transparent 70%)}
@@ -1461,93 +1459,48 @@ function render(S) {
   const prof = {};
   O.forEach(n => { prof[n] = Object.keys(H).filter(h => H[h][n] && H[h][n].prof > 0).map(h => [h, H[h][n].prof]).sort((a, b) => b[1] - a[1]); });
   const profO = O.filter(n => prof[n].length > 0);
-  const profAll = [];
-  profO.forEach(n => prof[n].forEach(x => profAll.push({ n: n, h: x[0], lv: x[1] })));
 
-  const pstats = [];
-  const addStat = (k, v, sub, who, fam) => pstats.push({ k: k, v: v, s: sub, who: who, fam: fam });
-  const bestNth = k => { let best = null; profO.forEach(n => { const a = prof[n]; if (a.length > k && (!best || a[k][1] > best.lv)) best = { lv: a[k][1], n: n, h: a[k][0] }; }); return best; };
-  if (profAll.length) {
-    const t0 = bestNth(0), t1 = bestNth(1), t2 = bestNth(2), t4 = bestNth(4);
-    if (t0) addStat('Highest hero', String(t0.lv), t0.h + ' · ' + t0.n, t0.n, 'level');
-    if (t1) addStat('Best second', String(t1.lv), t1.h + ' · ' + t1.n, t1.n, 'level');
-    if (t2) addStat('Best third', String(t2.lv), t2.h + ' · ' + t2.n, t2.n, 'level');
-    if (t4) addStat('Strongest bench', String(t4.lv), t4.n + ' · their fifth hero', t4.n, 'level');
-    let loyal = null;
-    profO.forEach(n => { const tot = prof[n].reduce((a, x) => a + x[1], 0) || 1; const sh = prof[n][0][1] / tot; if (!loyal || sh > loyal.sh) loyal = { sh: sh, n: n, h: prof[n][0][0] }; });
-    if (loyal) addStat('Most loyal', Math.round(loyal.sh * 100) + '%', loyal.n + ' · ' + loyal.h, loyal.n, 'loyalty');
-    let tg = null, wg = null;
-    profO.forEach(n => { if (prof[n].length < 2) return; const g = prof[n][0][1] - prof[n][1][1]; if (!tg || g < tg.g) tg = { g: g, n: n }; if (!wg || g > wg.g) wg = { g: g, n: n }; });
-    if (tg) addStat('Tightest pair', String(tg.g), 'levels · ' + tg.n + ' top two', tg.n, 'spread');
-    if (wg) addStat('Widest pair', String(wg.g), 'levels · ' + wg.n + ' top two', wg.n, 'spread');
-    let totHi = null, totLo = null, avgHi = null, lowMain = null, wSp = null, nSp = null;
-    profO.forEach(n => {
-      const lv = prof[n].map(x => x[1]);
-      const tot = lv.reduce((a, b) => a + b, 0);
-      if (!totHi || tot > totHi.v) totHi = { v: tot, n: n };
-      if (!totLo || tot < totLo.v) totLo = { v: tot, n: n };
-      const av = tot / lv.length;
-      if (!avgHi || av > avgHi.v) avgHi = { v: av, n: n };
-      if (!lowMain || lv[0] < lowMain.v) lowMain = { v: lv[0], n: n, h: prof[n][0][0] };
-      const sp = lv[0] - lv[lv.length - 1];
-      if (!wSp || sp > wSp.v) wSp = { v: sp, n: n };
-      if (!nSp || sp < nSp.v) nSp = { v: sp, n: n };
-    });
-    if (totHi) addStat('Most levels', String(totHi.v), totHi.n + ' · every hero counted', totHi.n, 'total');
-    if (totLo) addStat('Fewest levels', String(totLo.v), totLo.n + ' · across all heroes', totLo.n, 'total');
-    if (avgHi) addStat('Highest average', avgHi.v.toFixed(1), avgHi.n + ' · levels per hero', avgHi.n, 'average');
-    if (lowMain) addStat('Lowest main', String(lowMain.v), lowMain.n + ' · ' + lowMain.h, lowMain.n, 'level');
-    if (wSp) addStat('Widest spread', String(wSp.v), wSp.n + ' · best to worst', wSp.n, 'spread');
-    if (nSp) addStat('Narrowest spread', String(nSp.v), nSp.n + ' · best to worst', nSp.n, 'spread');
-    let near = null, far = null, few = null;
-    profO.forEach(n => {
-      const sub = prof[n].filter(x => x[1] < 20).map(x => x[1]);
-      if (sub.length) {
-        const g = 20 - Math.max.apply(null, sub);
-        if (!near || g < near.g) near = { g: g, n: n };
-        if (!far || g > far.g) far = { g: g, n: n };
-      }
-      if (!few || prof[n].length < few.v) few = { v: prof[n].length, n: n };
-    });
-    if (near) addStat('Closest to Lord', String(near.g), near.n + ' next hero up', near.n, 'lord');
-    if (far) addStat('Furthest from Lord', String(far.g), far.n + ' best under 20', far.n, 'lord');
-    if (few) addStat('Fewest heroes', String(few.v), few.n + ' · roster size', few.n, 'roster');
-  }
+  const champList = profO.map(n => ({ n: n, h: prof[n][0][0], lv: prof[n][0][1], gap: 50 - prof[n][0][1] }))
+    .sort((a, b) => a.gap - b.gap || b.lv - a.lv);
+  const champCount = champList.filter(c => c.lv >= 50).length;
 
-  const lcg = (arr, seed) => { const a = arr.slice(); let st = seed % 4294967296; for (let i = a.length - 1; i > 0; i--) { st = (Math.imul(1103515245, st) + 12345) >>> 0; const j = st % (i + 1); const tmp = a[i]; a[i] = a[j]; a[j] = tmp; } return a; };
-  const picked = [], usedW = {}, usedF = {};
-  const shuffled = lcg(pstats, 1 + (Date.now() % 99991));
-  for (let pass = 0; pass < 2 && picked.length < 4; pass++) {
-    for (let i = 0; i < shuffled.length && picked.length < 4; i++) {
-      const st = shuffled[i];
-      if (usedW[st.who]) continue;
-      if (pass === 0 && usedF[st.fam]) continue;
-      usedW[st.who] = 1; usedF[st.fam] = 1; picked.push(st);
-    }
-  }
+  const slot = (r, i) => {
+    const isChamp = r.lv >= 50;
+    const lead = i === 0 && !isChamp;
+    const body = isChamp
+      ? '<div class="ccbig">' + r.lv + '<span>champion</span></div>'
+      : '<div class="ccbar"><i style="width:' + (Math.max(0, (r.lv - 20) / 30) * 100).toFixed(2) + '%;background:' + rkOf(r.lv)[3] + '"></i><b></b></div>' +
+        '<div class="ccg" style="color:' + (lead ? 'var(--gold)' : 'var(--mute)') + '">' + r.gap + ' away</div>' +
+        '<div class="ccl">level ' + r.lv + '</div>';
+    return '<div class="ccard' + (isChamp ? ' champ' : '') + '">' +
+      '<div class="cct"><i class="sw" style="background:' + col(r.n) + ';width:8px;height:8px"></i>' + esc(r.n) + '</div>' +
+      '<div class="cch">' + esc(r.h) + '</div>' + body + '</div>';
+  };
 
-  const tileHtml = t => '<div class="tile"><div class="k">' + esc(t.k) + '</div><div class="v">' + t.v + '</div><div class="s">' + esc(t.s) + '</div></div>';
-  const raceRow = (r, i, lo, hi, label) => {
-    const w = Math.max(0, Math.min(1, (r.lv - lo) / (hi - lo))) * 100;
+  const showStatus = champCount
+    ? champCount + ' of ' + champList.length + ' at level 50'
+    : 'nobody yet · champion at level 50';
+  const showcase = !champList.length ? '' : ('<div class="champ">' +
+    '<div class="champhead"><h2>CHAMP SHOWCASE</h2><div class="sub" style="margin:0">' + showStatus + '</div></div>' +
+    '<div class="strip">' + champList.map(slot).join('') + '</div></div>');
+
+  const lordList = [];
+  profO.forEach(n => { const sub = prof[n].filter(x => x[1] < 20); if (sub.length) lordList.push({ n: n, h: sub[0][0], lv: sub[0][1], gap: 20 - sub[0][1] }); });
+  lordList.sort((a, b) => a.gap - b.gap || b.lv - a.lv);
+
+  const raceRow = (r, i) => {
+    const w = Math.max(0, Math.min(1, r.lv / 20)) * 100;
     const c = rkOf(r.lv)[3];
     let ticks = '';
-    for (let t = lo + 5; t < hi; t += 5) ticks += '<u style="left:' + ((t - lo) / (hi - lo) * 100) + '%"></u>';
+    for (let t = 5; t < 20; t += 5) ticks += '<u style="left:' + (t / 20 * 100) + '%"></u>';
     return '<div class="rrow' + (i === 0 ? ' lead' : '') + '">' +
       '<i class="rdot" style="background:' + col(r.n) + '"></i>' +
       '<span class="rname">' + esc(r.n) + '</span>' +
       '<span class="rhero">' + esc(r.h) + '</span>' +
       '<span class="rtrack">' + ticks + '<i style="width:' + w.toFixed(2) + '%;background:' + c + '"></i><b></b></span>' +
-      '<span class="rgap">' + r.gap + ' to ' + label + '</span></div>';
+      '<span class="rgap">' + r.gap + ' to Lord</span></div>';
   };
-  const lordList = [];
-  profO.forEach(n => { const sub = prof[n].filter(x => x[1] < 20); if (sub.length) lordList.push({ n: n, h: sub[0][0], lv: sub[0][1], gap: 20 - sub[0][1] }); });
-  lordList.sort((a, b) => a.gap - b.gap || b.lv - a.lv);
-  const champList = profO.map(n => ({ n: n, h: prof[n][0][0], lv: prof[n][0][1], gap: 50 - prof[n][0][1] })).sort((a, b) => a.gap - b.gap || b.lv - a.lv);
-  const champCard = (r, i) => '<div class="ccard' + (i === 0 ? ' lead' : '') + '">' +
-    '<div class="cct"><i class="sw" style="background:' + col(r.n) + ';width:8px;height:8px"></i>' + esc(r.n) + '</div>' +
-    '<div class="cch">' + esc(r.h) + '</div>' +
-    '<div class="ccbar"><i style="width:' + (Math.max(0, (r.lv - 20) / 30) * 100).toFixed(2) + '%;background:' + rkOf(r.lv)[3] + '"></i><b></b></div>' +
-    '<div class="ccg">' + r.gap + ' to Champ</div><div class="ccl">level ' + r.lv + '</div></div>';
+
   const pcard = n => {
     const hs = prof[n], mh = hs[0][0], mlv = hs[0][1], rr = rkOf(mlv);
     let rows = '';
@@ -1564,14 +1517,11 @@ function render(S) {
       rows + '</div>';
   };
 
-  const profPage = !profAll.length ? '' : ('<div class="page" style="gap:14px">' +
+  const profPage = !profO.length ? '' : ('<div class="page" style="gap:14px">' +
     '<div class="head"><div><h1>LORD WATCH !!</h1></div>' +
     '<div class="meta">Marvel Rivals · ' + esc(modeText) + '<br>levels from tracker.gg</div></div>' +
-    '<div class="tiles">' + picked.map(tileHtml).join('') + '</div>' +
-    '<div class="race">' + lordList.map((r, i) => raceRow(r, i, 0, 20, 'Lord')).join('') + '</div>' +
-    (champList.length ? '<div class="champ"><div class="champhead"><h2>!! CHAMP WATCH !!</h2>' +
-      '<div class="sub" style="margin:0">the road from 20 to 50</div></div>' +
-      '<div class="strip">' + champList.map(champCard).join('') + '</div></div>' : '') +
+    showcase +
+    '<div class="race">' + lordList.map(raceRow).join('') + '</div>' +
     '<div class="pcards">' + profO.map(pcard).join('') + '</div>' +
     '<div class="note">Levels come from the tracker.gg proficiencyLevel stat. Whole levels only, no points.</div>' +
     foot('Data from tracker.gg', 7) + '</div>');
