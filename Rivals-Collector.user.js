@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.7.0
+// @version      2.8.0
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -37,7 +37,7 @@
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.7.0';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.8.0';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
@@ -1467,12 +1467,21 @@ function render(S) {
   const slot = (r, i) => {
     const isChamp = r.lv >= 50;
     const lead = i === 0 && !isChamp;
+    const hs = prof[r.n];
+    const tot = hs.reduce((a, x) => a + x[1], 0);
     const body = isChamp
       ? '<div class="ccbig">' + r.lv + '<span>champion</span></div>'
       : '<div class="ccbar"><i style="width:' + (Math.max(0, (r.lv - 20) / 30) * 100).toFixed(2) + '%;background:' + rkOf(r.lv)[3] + '"></i><b></b></div>' +
         '<div class="ccg" style="color:' + (lead ? 'var(--gold)' : 'var(--mute)') + '">' + r.gap + ' away</div>' +
         '<div class="ccl">level ' + r.lv + '</div>';
-    return '<div class="ccard' + (isChamp ? ' champ' : '') + '">' +
+    const tip = T(tName(r.n) + ' · proficiency', [
+      ['Best hero', esc(hs[0][0]) + ' · ' + hs[0][1]],
+      ['Heroes counted', String(hs.length)],
+      ['Levels banked', String(tot)],
+      ['Average', (tot / hs.length).toFixed(1)],
+      '-'].concat(hs.slice(1, 4).map(x => [esc(x[0]), String(x[1])])).concat([
+      '-', ['Level 50', isChamp ? 'reached' : r.gap + ' to go']]), 'Levels from tracker.gg.');
+    return '<div class="ccard' + (isChamp ? ' champ' : '') + '"' + tip + '>' +
       '<div class="cct"><i class="sw" style="background:' + col(r.n) + ';width:8px;height:8px"></i>' + esc(r.n) + '</div>' +
       '<div class="cch">' + esc(r.h) + '</div>' + body + '</div>';
   };
@@ -1493,7 +1502,16 @@ function render(S) {
     const c = rkOf(r.lv)[3];
     let ticks = '';
     for (let t = 5; t < 20; t += 5) ticks += '<u style="left:' + (t / 20 * 100) + '%"></u>';
-    return '<div class="rrow' + (i === 0 ? ' lead' : '') + '">' +
+    const d = H[r.h] && H[r.h][r.n] ? H[r.h][r.n] : null;
+    const others = prof[r.n].filter(x => x[1] < 20).slice(0, 3);
+    const tip = T(tName(r.n) + ' · ' + esc(r.h), [
+      ['Level', String(r.lv)],
+      ['Rank', rkOf(r.lv)[2]],
+      ['To Lord', r.gap + (r.gap === 1 ? ' level' : ' levels')]
+    ].concat(d ? ['-', ['Games on it', fx(d.m, 1)], ['Win rate', pct(d.win)]] : [])
+      .concat(others.length > 1 ? ['-'].concat(others.slice(1).map(x => [esc(x[0]), String(x[1])])) : []),
+      'Next heroes on the way to Lord.');
+    return '<div class="rrow' + (i === 0 ? ' lead' : '') + '"' + tip + '>' +
       '<i class="rdot" style="background:' + col(r.n) + '"></i>' +
       '<span class="rname">' + esc(r.n) + '</span>' +
       '<span class="rhero">' + esc(r.h) + '</span>' +
@@ -1506,7 +1524,19 @@ function render(S) {
     let rows = '';
     hs.slice(0, 5).forEach(x => {
       const c = rkOf(x[1])[3];
-      rows += '<div class="hrow' + (x[0] === mh ? ' main' : '') + '"><span class="hn">' + esc(x[0]) + '</span>' +
+      const d = H[x[0]] && H[x[0]][n] ? H[x[0]][n] : null;
+      const sup = d ? (d.hpm || 0) > (d.dpm || 0) * 0.6 : false;
+      const tip = d ? T(tName(n) + ' · ' + esc(x[0]), [
+        ['Games', fx(d.m, 1)],
+        ['Share of games', pct(d.share * 100)],
+        ['Win rate', pct(d.win)],
+        '-',
+        ['K / D / A', fx(d.k) + ' / ' + fx(d.d) + ' / ' + fx(d.a)],
+        [sup ? 'Healing / min' : 'Damage / min', fx(sup ? d.hpm : d.dpm)],
+        ['MVP · SVP', fx(d.mvp) + ' · ' + fx(d.svp)],
+        '-',
+        ['Proficiency', String(x[1]) + ' · ' + rkOf(x[1])[2]]]) : '';
+      rows += '<div class="hrow' + (x[0] === mh ? ' main' : '') + '"' + tip + '><span class="hn">' + esc(x[0]) + '</span>' +
         '<span class="hl" style="color:' + c + '">' + x[1] + '</span>' +
         '<span class="hbar"><i style="width:' + (x[1] / 70 * 100).toFixed(2) + '%;background:' + c + '"></i></span></div>';
     });
