@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.11.0
+// @version      2.11.1
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -37,7 +37,7 @@
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.11.0';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.11.1';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
@@ -355,7 +355,7 @@
         const settings = getSettings();
         const parsed = parseUrl();
         const check = urlMatchesSettings(settings);
-        if (parsed.step && parsed.step.id === next.id && check.matches) panel('Auto-collect enabled. Capturing current page…');
+        if (parsed.step && parsed.step.id === next.id && check.matches) { panel('Auto-collect enabled. Capturing current page…'); run(); }
         else navTo(next.url, next.id);
         if (cleared) console.log(`[RC v${SCRIPT_VERSION}] Resumed with ${cleared} stale page(s) cleared.`);
     }
@@ -1081,6 +1081,7 @@
     GM_registerMenuCommand('Download raw JSON', () => download(false));
     GM_registerMenuCommand('Open squad report', () => openReport(false));
     run();
+    if (!isAuto()) panel('Ready.');
 
     const DASHBOARD_HTML = `<!doctype html>
 <html lang="en"><head>
