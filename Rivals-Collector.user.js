@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.10.0
+// @version      2.11.0
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -37,7 +37,7 @@
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.10.0';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.11.0';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
@@ -1179,6 +1179,38 @@ tr[data-tip]:hover{background:rgba(255,157,28,.07)}
 .rtrack b{position:absolute;right:0;top:-4px;bottom:-4px;width:2px;background:var(--gold)}
 .rgap{font-family:var(--bc);font-weight:700;font-size:13px;color:var(--gold);text-align:right;white-space:nowrap}
 .pcards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.pcard{background:#0d1220;overflow:hidden}
+.phead{font-family:var(--bc);font-weight:700;font-size:15px;letter-spacing:.03em;padding:5px 11px 6px;color:#fff}
+.pbody{padding:9px 11px 12px}
+.crown{font-family:var(--bc);font-size:10px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--gold);margin-bottom:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crown b{color:#ffd166;font-weight:700;margin-left:3px}
+.crown .csep{opacity:.4;margin:0 4px}
+.pmain{display:flex;align-items:baseline;gap:7px;margin-bottom:8px}
+.pcm{font-size:9.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);flex:none}
+.pnx{font-family:var(--bc);font-size:13px;font-weight:700;color:var(--ink);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rkx{font-family:var(--bc);font-size:9.5px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;flex:none}
+.hrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;align-items:baseline;margin-top:6px}
+.hn{font-size:11px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hrow.main .hn{color:var(--ink);font-weight:600}
+.hl{font-family:var(--bc);font-weight:700;font-size:13px;font-variant-numeric:tabular-nums}
+.hbar{grid-column:1/-1;height:4px;background:var(--zero);position:relative}
+.hbar i{position:absolute;left:0;top:0;bottom:0;display:block}
+.champ{border-color:var(--gold);background:#1a1408;border-top-color:var(--gold)}
+.ccbig{font-family:var(--bc);font-size:26px;font-weight:700;line-height:1.1;color:var(--gold);margin-top:7px;font-variant-numeric:tabular-nums}
+.ccbig span{font:600 10px var(--bc);letter-spacing:.08em;text-transform:uppercase;margin-left:5px;vertical-align:2px}
+.race{display:flex;flex-direction:column;gap:5px}
+.rrow{display:grid;grid-template-columns:8px 92px 118px minmax(0,1fr) 96px;gap:10px;align-items:center;padding:3px 0}
+.rrow.lead{background:linear-gradient(90deg,rgba(255,157,28,.10),transparent 70%)}
+.rdot{width:8px;height:8px;display:block}
+.rname{font-family:var(--bc);font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrow.lead .rname{color:var(--gold)}
+.rhero{font-size:11px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rtrack{position:relative;height:9px;background:var(--zero)}
+.rtrack i{position:absolute;left:0;top:0;bottom:0;display:block}
+.rtrack u{position:absolute;top:-3px;bottom:-3px;width:1px;background:var(--rule)}
+.rtrack b{position:absolute;right:0;top:-4px;bottom:-4px;width:2px;background:var(--gold)}
+.rgap{font-family:var(--bc);font-weight:700;font-size:13px;color:var(--gold);text-align:right;white-space:nowrap}
+.pcards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .pcard{background:#0f1424;border:1px solid #1e2740;padding:9px 11px 10px}
 .pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
 .pill{font-family:var(--bc);font-size:9.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:2px 6px;white-space:nowrap}
@@ -1532,16 +1564,19 @@ function render(S) {
       '<span class="rgap">' + r.gap + ' to Lord</span></div>';
   };
 
+  const shade = (hex, f) => {
+    const v = parseInt(hex.slice(1), 16);
+    const r = Math.round(((v >> 16) & 255) * f), g = Math.round(((v >> 8) & 255) * f), b = Math.round((v & 255) * f);
+    return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+  };
   const pcard = n => {
     const hs = prof[n];
     const high = hs.filter(x => x[1] >= 45);
     const sub = hs.filter(x => x[1] < 20).slice(0, 5);
     const next = sub[0] || null;
-    let pills = '';
-    high.forEach(x => {
-      const champ = x[1] >= 50;
-      pills += '<span class="pill ' + (champ ? 'champ' : 'near') + '">' + esc(x[0]) + ' ' + x[1] + '</span>';
-    });
+    const crown = high.length
+      ? '<div class="crown">' + high.map(x => esc(x[0]) + ' <b>' + x[1] + '</b>').join('<span class="csep">·</span>') + '</div>'
+      : '';
     let rows = '';
     sub.forEach(x => {
       const c = rkOf(x[1])[3];
@@ -1561,14 +1596,12 @@ function render(S) {
         '<span class="hl" style="color:' + c + '">' + x[1] + '</span>' +
         '<span class="hbar"><i style="width:' + (x[1] / 20 * 100).toFixed(2) + '%;background:' + c + '"></i></span></div>';
     });
-    const head = '<div class="pct"><i class="sw" style="background:' + col(n) + ';width:9px;height:9px"></i>' +
-      '<span class="nm" style="font-size:16px">' + esc(n) + '</span></div>' +
-      (pills ? '<div class="pills">' + pills + '</div>' : '');
+    const head = '<div class="phead" style="background:' + shade(col(n), 0.62) + '">' + esc(n) + '</div>';
     const main = next
       ? '<div class="pmain"><span class="pcm">Next</span><b class="pnx">' + esc(next[0]) + '</b>' +
-        '<span class="rk" style="color:' + rkOf(next[1])[3] + ';border-color:' + rkOf(next[1])[3] + '">' + rkOf(next[1])[2] + '</span></div>'
+        '<span class="rkx" style="color:' + rkOf(next[1])[3] + '">' + rkOf(next[1])[2] + '</span></div>'
       : '<div class="pmain"><span class="pcm">Nothing under level 20</span></div>';
-    return '<div class="pcard" style="border-left:3px solid ' + col(n) + '">' + head + main + rows + '</div>';
+    return '<div class="pcard">' + head + '<div class="pbody">' + crown + main + rows + '</div></div>';
   };
 
   const profPage = !profO.length ? '' : ('<div class="page" style="gap:14px">' +
