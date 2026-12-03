@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.9.0
+// @version      2.10.0
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -37,7 +37,7 @@
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.9.0';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.10.0';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
@@ -866,7 +866,10 @@
     function downloadReportHtml(html, name) {
         const blob = new Blob([html], { type: 'text/html' });
         const url = URL.createObjectURL(blob);
-        const a = Object.assign(document.createElement('a'), { href: url, download: name || ('squad_report_' + new Date().toISOString().slice(0,10) + '.html') });
+        const pad = n => String(n).padStart(2, '0');
+        const now = new Date();
+        const stamp = pad(now.getMonth() + 1) + pad(now.getDate()) + String(now.getFullYear()).slice(2) + '-' + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+        const a = Object.assign(document.createElement('a'), { href: url, download: name || ('squad_report_' + stamp + '.html') });
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
@@ -891,7 +894,7 @@
             downloadReportHtml(html);
         } else {
             downloadReportHtml(html);
-            panel('Popup blocked — saved squad_report.html to Downloads.', 'err');
+            panel('Popup blocked — the report file was saved to Downloads.', 'err');
         }
         return false;
     }
@@ -904,6 +907,7 @@
         let parsed = parseUrl();
         const d0 = load();
         const pending = GM_getValue(PENDING_KEY, null);
+        const wasPending = !!pending;
         if (pending) {
             if (!parsed.step && pending.stepId && !d0.pages[pending.stepId]) {
                 d0.pages[pending.stepId] = { grabbedAt: new Date().toISOString(), empty: true, reason: 'url mismatch after navigation', failCount: 1 };
@@ -926,6 +930,8 @@
             return;
         }
         const step = parsed.step;
+        if (!isAuto() && !wasPending) return;
+        if (!wasPending && !isForced(step) && fresh(load(), step)) return;
         progressState.activeIdx = steps.findIndex(s => s.id === step.id);
         progressState.stage = 'waiting'; progressState.fill = 0;
         const params = new URL(afterUrl).searchParams;
@@ -1173,13 +1179,15 @@ tr[data-tip]:hover{background:rgba(255,157,28,.07)}
 .rtrack b{position:absolute;right:0;top:-4px;bottom:-4px;width:2px;background:var(--gold)}
 .rgap{font-family:var(--bc);font-weight:700;font-size:13px;color:var(--gold);text-align:right;white-space:nowrap}
 .pcards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-.pcard{background:#0b1530;border:1px solid var(--rule);padding:9px 11px 10px}
-.pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
-.pill{font-family:var(--bc);font-size:9.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:2px 6px;border:1px solid;white-space:nowrap}
-.pill.champ{color:#ffd166;border-color:#ffd166;background:rgba(255,209,102,.10)}
-.pill.near{color:#b08a3e;border-color:#6b4a12}
+.pcard{background:#0f1424;border:1px solid #1e2740;padding:9px 11px 10px}
+.pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.pill{font-family:var(--bc);font-size:9.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:2px 6px;white-space:nowrap}
+.pill.champ{color:#ffd166;background:rgba(255,209,102,.14)}
+.pill.near{color:#c79a4e;background:rgba(199,154,78,.13)}
 .pct{display:flex;align-items:center;gap:8px}
-.pmain{display:flex;align-items:center;gap:7px;margin-top:3px}
+.pmain{display:flex;align-items:center;gap:7px;margin-top:7px}
+.pnx{font-family:var(--bc);font-size:13px;font-weight:700;color:var(--ink);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pmain .pcm{font-size:9.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;flex:none}
 .pcm{color:var(--mute);font-size:10.5px}
 .rk{font-family:var(--bc);font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;padding:2px 6px 1px;border:1px solid;line-height:1.3}
 .hrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;align-items:baseline;margin-top:5px}
@@ -1220,6 +1228,7 @@ tr[data-tip]:hover{background:rgba(255,157,28,.07)}
     <span class="tip">Drop a rivals_collect file anywhere on the page</span>
     <label for="file">Load file<input id="file" type="file" accept=".json,application/json"></label>
     <button id="print" type="button">Save as PDF</button>
+    <button id="close" type="button" title="Close this report tab">✕ Close</button>
   </div>
 </div>
 <div id="drop" hidden="">
@@ -1556,10 +1565,10 @@ function render(S) {
       '<span class="nm" style="font-size:16px">' + esc(n) + '</span></div>' +
       (pills ? '<div class="pills">' + pills + '</div>' : '');
     const main = next
-      ? '<div class="pmain"><span class="pcm">Next <b>' + esc(next[0]) + '</b> · ' + (20 - next[1]) + ' to Lord</span>' +
+      ? '<div class="pmain"><span class="pcm">Next</span><b class="pnx">' + esc(next[0]) + '</b>' +
         '<span class="rk" style="color:' + rkOf(next[1])[3] + ';border-color:' + rkOf(next[1])[3] + '">' + rkOf(next[1])[2] + '</span></div>'
       : '<div class="pmain"><span class="pcm">Nothing under level 20</span></div>';
-    return '<div class="pcard">' + head + main + rows + '</div>';
+    return '<div class="pcard" style="border-left:3px solid ' + col(n) + '">' + head + main + rows + '</div>';
   };
 
   const profPage = !profO.length ? '' : ('<div class="page" style="gap:14px">' +
@@ -1672,6 +1681,13 @@ function readFile(file) {
 }
 document.getElementById('file').addEventListener('change', e => readFile(e.target.files[0]));
 document.getElementById('print').addEventListener('click', () => window.print());
+document.getElementById('close').addEventListener('click', () => {
+  try { window.close(); } catch (e) {}
+  setTimeout(() => {
+    const b = document.getElementById('close');
+    if (b && !window.closed) b.textContent = 'Ctrl+W closes this tab';
+  }, 300);
+});
 ['dragenter','dragover'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); document.body.classList.add('dragging'); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); if (t === 'drop' || e.target === document.documentElement) { document.body.classList.remove('dragging'); drop.classList.remove('over'); } }));
 document.addEventListener('drop', e => readFile(e.dataTransfer?.files?.[0]));
