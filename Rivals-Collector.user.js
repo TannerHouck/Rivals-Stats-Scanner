@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.8.0
+// @version      2.9.0
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -37,7 +37,7 @@
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.8.0';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.9.0';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
@@ -1174,6 +1174,10 @@ tr[data-tip]:hover{background:rgba(255,157,28,.07)}
 .rgap{font-family:var(--bc);font-weight:700;font-size:13px;color:var(--gold);text-align:right;white-space:nowrap}
 .pcards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .pcard{background:#0b1530;border:1px solid var(--rule);padding:9px 11px 10px}
+.pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.pill{font-family:var(--bc);font-size:9.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:2px 6px;border:1px solid;white-space:nowrap}
+.pill.champ{color:#ffd166;border-color:#ffd166;background:rgba(255,209,102,.10)}
+.pill.near{color:#b08a3e;border-color:#6b4a12}
 .pct{display:flex;align-items:center;gap:8px}
 .pmain{display:flex;align-items:center;gap:7px;margin-top:3px}
 .pcm{color:var(--mute);font-size:10.5px}
@@ -1520,9 +1524,17 @@ function render(S) {
   };
 
   const pcard = n => {
-    const hs = prof[n], mh = hs[0][0], mlv = hs[0][1], rr = rkOf(mlv);
+    const hs = prof[n];
+    const high = hs.filter(x => x[1] >= 45);
+    const sub = hs.filter(x => x[1] < 20).slice(0, 5);
+    const next = sub[0] || null;
+    let pills = '';
+    high.forEach(x => {
+      const champ = x[1] >= 50;
+      pills += '<span class="pill ' + (champ ? 'champ' : 'near') + '">' + esc(x[0]) + ' ' + x[1] + '</span>';
+    });
     let rows = '';
-    hs.slice(0, 5).forEach(x => {
+    sub.forEach(x => {
       const c = rkOf(x[1])[3];
       const d = H[x[0]] && H[x[0]][n] ? H[x[0]][n] : null;
       const sup = d ? (d.hpm || 0) > (d.dpm || 0) * 0.6 : false;
@@ -1536,15 +1548,18 @@ function render(S) {
         ['MVP · SVP', fx(d.mvp) + ' · ' + fx(d.svp)],
         '-',
         ['Proficiency', String(x[1]) + ' · ' + rkOf(x[1])[2]]]) : '';
-      rows += '<div class="hrow' + (x[0] === mh ? ' main' : '') + '"' + tip + '><span class="hn">' + esc(x[0]) + '</span>' +
+      rows += '<div class="hrow' + (next && x[0] === next[0] ? ' main' : '') + '"' + tip + '><span class="hn">' + esc(x[0]) + '</span>' +
         '<span class="hl" style="color:' + c + '">' + x[1] + '</span>' +
-        '<span class="hbar"><i style="width:' + (x[1] / 70 * 100).toFixed(2) + '%;background:' + c + '"></i></span></div>';
+        '<span class="hbar"><i style="width:' + (x[1] / 20 * 100).toFixed(2) + '%;background:' + c + '"></i></span></div>';
     });
-    return '<div class="pcard"><div class="pct"><i class="sw" style="background:' + col(n) + ';width:9px;height:9px"></i>' +
+    const head = '<div class="pct"><i class="sw" style="background:' + col(n) + ';width:9px;height:9px"></i>' +
       '<span class="nm" style="font-size:16px">' + esc(n) + '</span></div>' +
-      '<div class="pmain"><span class="pcm">Main <b>' + esc(mh) + '</b></span>' +
-      '<span class="rk" style="color:' + rr[3] + ';border-color:' + rr[3] + '">' + rr[2] + '</span></div>' +
-      rows + '</div>';
+      (pills ? '<div class="pills">' + pills + '</div>' : '');
+    const main = next
+      ? '<div class="pmain"><span class="pcm">Next <b>' + esc(next[0]) + '</b> · ' + (20 - next[1]) + ' to Lord</span>' +
+        '<span class="rk" style="color:' + rkOf(next[1])[3] + ';border-color:' + rkOf(next[1])[3] + '">' + rkOf(next[1])[2] + '</span></div>'
+      : '<div class="pmain"><span class="pcm">Nothing under level 20</span></div>';
+    return '<div class="pcard">' + head + main + rows + '</div>';
   };
 
   const profPage = !profO.length ? '' : ('<div class="page" style="gap:14px">' +
