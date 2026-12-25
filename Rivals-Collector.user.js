@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rivals Collector + Report
 // @namespace    rivals-bench
-// @version      2.11.1
+// @version      2.12.0
 // @description  Collects Marvel Rivals stats from tracker.gg, then opens the Squad Report with data embedded.
 // @match        https://tracker.gg/marvel-rivals/profile/ign/*
 // @grant        GM_getValue
@@ -37,7 +37,7 @@
     const PENDING_KEY = 'rivalsCollect.pendingNav';
     const FORCE_KEY = 'rivalsCollect.forceStep';
     const BASE = 'https://tracker.gg/marvel-rivals/profile/ign/';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.11.1';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.12.0';
     const WAIT_MS = 30000;
     const POLL_MS = 500;
     const MAX_RETRIES = 3;
@@ -430,6 +430,11 @@
       .rc-seg[data-state="low"]{background:#ff6b6b;box-shadow:inset 0 0 0 1px rgba(255,255,255,.28)}
       .rc-seg[data-state="failed"]{background:#7a2a2a}
       .rc-seg[data-state="stale"]{background:#3f3b52}
+      #rc-modal table{border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums}
+      #rc-modal th{font-family:system-ui,sans-serif;font-weight:600;color:#8a879c;text-align:left;padding:3px 8px;border-bottom:1px solid #2d2b39}
+      #rc-modal td{padding:3px 8px;border-bottom:1px solid #1c1a26;color:#c5c3d2}
+      #rc-modal td.num{text-align:right}
+      #rc-modal pre{max-height:240px;overflow:auto;background:#0a0a14;padding:8px;border-radius:6px;font:11px/1.4 Consolas,monospace;white-space:pre-wrap;color:#c5c3d2}
       .rc-seg:hover{outline:1px solid #eeecf4;outline-offset:1px}
     `;
         document.head.appendChild(s);
@@ -1063,6 +1068,128 @@
         })();
     }
 
+    // ---- test mode: inspect / compare / export page data ----------------
+    const DEBUG_KEY = 'rivalsCollect.debug';
+
+    function debugSnapshot() {
+        const parsed = parseUrl();
+        const settings = getSettings();
+        const st = W.__INITIAL_STATE__?.stats;
+        const ign = parsed.step ? parsed.step.ign : parsed.ign;
+        if (!ign) return { error: 'No player recognised on this page.' };
+        const page = parsed.step ? parsed.step.page : 'unknown';
+        const mine = x => norm(x?._profileKey || x?._key).includes('|' + norm(ign));
+        const segs = (st?.segments || []).filter(mine);
+        const mBlock = (st?.standardProfileMatches || []).find(mine);
+        const heroStatKeys = ['matchesPlayed','matchesWon','matchesWinPct','proficiencyLevel','kills','deaths','assists','totalHeroDamagePerMinute','totalHeroHealPerMinute'];
+        const pickStats = (o) => { const r = {}; for (const k of heroStatKeys) if (o?.[k] !== undefined) r[k] = o[k]; return r; };
+        return {
+            at: new Date().toISOString(),
+            url: location.href,
+            ign, page, modeSetting: settings.mode,
+            heroSegments: segs.filter(x => x.type === 'hero').map(x => ({ hero: x.metadata?.name, mode: x.attributes?.mode, role: x.metadata?.roleName, stats: pickStats(vals(x.stats)) })),
+            overviewSegments: segs.filter(x => x.type === 'overview').map(x => ({ mode: x.attributes?.mode, stats: pickStats(vals(x.stats)) })),
+            matches: (mBlock?.matches || []).map(m => ({ id: m.attributes?.id, time: m.metadata?.timestamp, map: m.metadata?.mapName, mode: m.attributes?.mode })),
+            normalized: page === 'overview' ? grabOverview(ign, settings.mode) : (page === 'encounters' ? grabEncounters() : null),
+        };
+    }
+
+    function debugStore(snap) {
+        const arr = GM_getValue(DEBUG_KEY, []);
+        arr.unshift(snap);
+        if (arr.length > 30) arr.length = 30;
+        GM_setValue(DEBUG_KEY, arr);
+    }
+
+    const dnum = v => (v === null || v === undefined) ? '—' : (+v).toLocaleString();
+    const dpct = v => (v === null || v === undefined) ? '—' : (+v).toFixed(1) + '%';
+
+    function openDebug() {
+        const snap = debugSnapshot();
+        if (snap.error) return panel(snap.error, 'err');
+        debugStore(snap);
+        let body = `<p style="color:#8a879c;margin-top:0">Captured ${escapeHtml(snap.at)} · mode filter <b style="color:#eeecf4">${escapeHtml(snap.modeSetting)}</b>${snap.matches.length ? ` · ${snap.matches.length} matches` : ''}</p>`;
+        if (snap.page === 'overview') {
+            if (snap.heroSegments.length) {
+                const rows = snap.heroSegments.map(h => {
+                    const off = h.mode !== snap.modeSetting;
+                    const s = h.stats;
+                    return `<tr${off ? ' style="opacity:.5"' : ''}><td style="text-align:left">${escapeHtml(h.hero)}</td>` +
+                        `<td>${escapeHtml(h.mode)}${off ? ' <span style="color:#8a879c">off</span>' : ''}</td>` +
+                        `<td class="num">${dnum(s.matchesPlayed)}</td><td class="num">${dnum(s.matchesWon)}</td>` +
+                        `<td class="num">${dpct(s.matchesWinPct)}</td><td class="num">${dnum(s.proficiencyLevel)}</td></tr>`;
+                }).join('');
+                body += `<h4 style="margin-top:4px">Hero segments — every mode</h4>
+                  <table><thead><tr><th>Hero</th><th>Mode</th><th>Games</th><th>Won</th><th>Win%</th><th>Prof</th></tr></thead><tbody>${rows}</tbody></table>
+                  <p style="color:#8a879c;font-size:11px">Rows marked <b>off</b> are a different mode than your "<b>${escapeHtml(snap.modeSetting)}</b>" setting and are skipped by the collector.</p>`;
+            } else {
+                body += `<p>No hero segments found in tracker state on this page.</p>`;
+            }
+            if (snap.overviewSegments.length) {
+                body += `<h4>Overview segment</h4><table><thead><tr><th>Mode</th><th>Games</th><th>Won</th><th>Win%</th></tr></thead><tbody>` +
+                    snap.overviewSegments.map(o => `<tr><td>${escapeHtml(o.mode)}</td><td class="num">${dnum(o.stats.matchesPlayed)}</td><td class="num">${dnum(o.stats.matchesWon)}</td><td class="num">${dpct(o.stats.matchesWinPct)}</td></tr>`).join('') + `</tbody></table>`;
+            }
+            if (snap.matches.length) {
+                const last = snap.matches[0];
+                body += `<p style="color:#8a879c;font-size:11px">Latest match: ${escapeHtml(last.time || '?')} · ${escapeHtml(last.map || '?')}</p>`;
+            }
+        } else if (snap.page === 'encounters') {
+            const players = snap.normalized?.players || [];
+            const rows = players.slice(0, 60).map(p => `<tr><td style="text-align:left">${escapeHtml(p.Player)}</td><td class="num">${escapeHtml(p['Played With'] ?? '—')}</td></tr>`).join('');
+            body += `<h4 style="margin-top:4px">Encounters (Played With)</h4><table><thead><tr><th>Player</th><th>Games</th></tr></thead><tbody>${rows}</tbody></table>
+              <p style="color:#8a879c;font-size:11px">${players.length} rows · window ${escapeHtml(snap.normalized?.window || '?')}</p>`;
+        } else {
+            body += `<p>Not an overview or encounters page — nothing to inspect.</p>`;
+        }
+        const raw = JSON.stringify(snap, null, 1);
+        openModal(`Test mode · ${escapeHtml(snap.ign)} · ${escapeHtml(snap.page)}`,
+            body + `<h4>Raw snapshot</h4><pre>${escapeHtml(raw)}</pre>`,
+            `<button type="button" data-a="exp" style="background:#2d2b39;color:#eeecf4;border:0;padding:7px 14px;border-radius:6px;cursor:pointer">Export JSON</button>
+             <button type="button" data-a="cmp" style="background:#1e4dff;color:#fff;border:0;padding:7px 14px;border-radius:6px;cursor:pointer;font-weight:600">Compare with previous</button>
+             <button type="button" onclick="this.closest('#rc-modal').remove()" style="background:#2d2b39;color:#eeecf4;border:0;padding:7px 14px;border-radius:6px;cursor:pointer">Close</button>`);
+        const modal = document.getElementById('rc-modal');
+        modal.querySelector('[data-a=exp]').onclick = () => {
+            const safe = String(snap.ign).replace(/[^a-z0-9_-]/gi, '_');
+            const a = Object.assign(document.createElement('a'), {
+                href: URL.createObjectURL(new Blob([JSON.stringify(snap, null, 2)], { type: 'application/json' })),
+                download: `rivals_debug_${safe}_${snap.page}.json`,
+            });
+            document.body.appendChild(a); a.click(); a.remove();
+        };
+        modal.querySelector('[data-a=cmp]').onclick = () => openDebugCompare(snap);
+    }
+
+    function openDebugCompare(cur) {
+        const arr = GM_getValue(DEBUG_KEY, []);
+        const prev = arr.find(x => x !== cur && x.ign === cur.ign && x.page === cur.page);
+        if (!prev) {
+            return openModal('Test mode · compare', '<p>No earlier snapshot for this page yet. Capture it again later, then compare.</p>',
+                `<button type="button" onclick="this.closest('#rc-modal').remove()" style="background:#2d2b39;color:#eeecf4;border:0;padding:7px 14px;border-radius:6px;cursor:pointer">Close</button>`);
+        }
+        const diff = [];
+        if (cur.heroSegments && prev.heroSegments) {
+            const pm = new Map(prev.heroSegments.map(h => [h.hero + '|' + h.mode, h]));
+            for (const h of cur.heroSegments) {
+                const p = pm.get(h.hero + '|' + h.mode);
+                const key = (h.hero || '?') + ' (' + (h.mode || '?') + ')';
+                if (!p) { diff.push(key + ' — new: ' + dnum(h.stats.matchesPlayed) + ' games'); continue; }
+                const ch = [];
+                for (const k of ['matchesPlayed','matchesWon','matchesWinPct','proficiencyLevel']) {
+                    if ((h.stats[k] ?? null) !== (p.stats[k] ?? null)) ch.push(k + ': ' + dnum(p.stats[k]) + ' → ' + dnum(h.stats[k]));
+                }
+                if (ch.length) diff.push(key + ' — ' + ch.join(', '));
+            }
+        }
+        const mCur = cur.matches.length, mPrev = prev.matches.length;
+        let body = `<p style="color:#8a879c;margin-top:0">Earlier ${escapeHtml(prev.at)} → now ${escapeHtml(cur.at)}</p>`;
+        body += `<p>Matches: <b>${mPrev}</b> → <b>${mCur}</b> (${mCur >= mPrev ? '+' : ''}${mCur - mPrev})</p>`;
+        body += diff.length
+            ? `<h4>Hero changes (${diff.length})</h4><ul>${diff.map(d => `<li>${escapeHtml(d)}</li>`).join('')}</ul>`
+            : `<h4>Hero changes</h4><p>No hero stat changed between the two captures.</p>`;
+        openModal(`Test mode · compare · ${escapeHtml(cur.ign)} · ${escapeHtml(cur.page)}`, body,
+            `<button type="button" onclick="this.closest('#rc-modal').remove()" style="background:#2d2b39;color:#eeecf4;border:0;padding:7px 14px;border-radius:6px;cursor:pointer">Close</button>`);
+    }
+
     let lastUrl = location.href;
     setInterval(() => { if (location.href !== lastUrl) { lastUrl = location.href; run(); } }, 700);
 
@@ -1079,6 +1206,7 @@
     GM_registerMenuCommand('Settings', openSettings);
     GM_registerMenuCommand('Help', openHelp);
     GM_registerMenuCommand('Download raw JSON', () => download(false));
+    GM_registerMenuCommand('Inspect page data (test mode)', openDebug);
     GM_registerMenuCommand('Open squad report', () => openReport(false));
     run();
     if (!isAuto()) panel('Ready.');
